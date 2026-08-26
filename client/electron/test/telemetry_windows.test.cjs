@@ -10,21 +10,18 @@ Module._load = function loadElectronStub(request, parent, isMain) {
   return originalLoad.call(this, request, parent, isMain);
 };
 
-const { windowsPowerShellArgs } = require("../dist/main/telemetry");
+const { windowsFlowHelperArgs } = require("../dist/main/localapi");
 
-test("traffic sampling starts PowerShell hidden and non-interactive", () => {
-  const script = "Write-Output test";
-  const args = windowsPowerShellArgs(script);
-
-  assert.deepEqual(args.slice(0, -1), [
-    "-NoLogo",
-    "-NoProfile",
-    "-NonInteractive",
-    "-WindowStyle",
-    "Hidden",
-    "-ExecutionPolicy",
-    "Bypass",
-    "-Command",
+test("traffic sampling uses the native Windows flow helper", () => {
+  assert.deepEqual(windowsFlowHelperArgs([
+    "100.64.0.3",
+    "fd7a:115c:a1e0::3",
+    "100.64.0.3",
+  ]), [
+    "windows-flows",
+    "-ip",
+    "100.64.0.3",
+    "-ip",
+    "fd7a:115c:a1e0::3",
   ]);
-  assert.equal(args.at(-1), script);
 });

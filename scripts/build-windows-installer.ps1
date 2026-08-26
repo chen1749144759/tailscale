@@ -82,7 +82,7 @@ try {
   go build -p $GoBuildParallelism -trimpath -ldflags $goVersionLdflags -o (Join-Path $outDirAbs "scaletaild.exe") ./cmd/scaletaild
   Assert-NativeSuccess "Building scaletaild.exe"
   Write-Host "Building scaletail-localapi.exe"
-  go build -p $GoBuildParallelism -trimpath -ldflags $goVersionLdflags -o (Join-Path $outDirAbs "scaletail-localapi.exe") ./cmd/scaletail-localapi
+  go build -p $GoBuildParallelism -trimpath -ldflags "$goVersionLdflags -H=windowsgui" -o (Join-Path $outDirAbs "scaletail-localapi.exe") ./cmd/scaletail-localapi
   Assert-NativeSuccess "Building scaletail-localapi.exe"
   Write-Host "Building ScaleTailUpdateHelper.exe"
   go build -p $GoBuildParallelism -trimpath -ldflags "$goVersionLdflags -H=windowsgui" -o (Join-Path $outDirAbs "ScaleTailUpdateHelper.exe") ./cmd/scaletail-update-helper

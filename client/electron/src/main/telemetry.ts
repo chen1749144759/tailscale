@@ -1,15 +1,16 @@
 // Copyright (c) Tailscale Inc & contributors
 // SPDX-License-Identifier: BSD-3-Clause
 
-import { spawn } from "node:child_process";
 import { readClientReportConfig } from "./report_config";
 import {
   fetchScaleForgePolicy,
+  readWindowsTCPFlows,
   reportScaleForgePolicyState,
   reportScaleForgeTraffic,
   setTrafficShaper,
   type TrafficShaperRequest,
   type TrafficShaperResponse,
+  type WindowsTCPFlowRecord,
 } from "./localapi";
 import type { ClientReportConfig, Status } from "../shared/types";
 
@@ -41,15 +42,7 @@ interface FlowSummary {
   process_name?: string;
 }
 
-interface RawFlowRecord {
-  dst_ip?: unknown;
-  dst_port?: unknown;
-  protocol?: unknown;
-  direction?: unknown;
-  state?: unknown;
-  process_id?: unknown;
-  process_name?: unknown;
-}
+type RawFlowRecord = WindowsTCPFlowRecord;
 
 interface TrafficReportPayload {
   machine_name: string;
@@ -341,84 +334,12 @@ async function reportPolicyState(
 async function collectFlowSummaries(windowSeconds: number, scaleTailIPs: string[]): Promise<FlowSummary[]> {
   try {
     if (process.platform === "win32") {
-      return aggregateFlows(await collectWindowsTCPFlows(scaleTailIPs), windowSeconds);
+      return aggregateFlows(await readWindowsTCPFlows(scaleTailIPs), windowSeconds);
     }
   } catch (err) {
     console.warn("ScaleTail flow collection failed:", err);
   }
   return [];
-}
-
-async function collectWindowsTCPFlows(scaleTailIPs: string[]): Promise<RawFlowRecord[]> {
-  const cleanIPs = scaleTailIPs.map((value) => value.trim()).filter(Boolean);
-  if (cleanIPs.length === 0) {
-    return [];
-  }
-  const ipList = cleanIPs.map(powerShellQuote).join(",");
-  const script = `
-$ErrorActionPreference = 'SilentlyContinue'
-[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-$OutputEncoding = [Console]::OutputEncoding
-$scaleTailIPs = @(${ipList})
-$scaleTailInterfaces = @(
-  Get-NetIPAddress -ErrorAction SilentlyContinue |
-    Where-Object { $scaleTailIPs -contains [string]$_.IPAddress } |
-    Select-Object -ExpandProperty InterfaceIndex -Unique
-)
-if ($scaleTailInterfaces.Count -eq 0) {
-  ConvertTo-Json -InputObject @() -Compress
-  exit 0
-}
-$proc = @{}
-$routeCache = @{}
-Get-Process | ForEach-Object { $proc[[int]$_.Id] = $_.ProcessName }
-$items = @(
-  Get-NetTCPConnection -State Established -ErrorAction SilentlyContinue |
-    Where-Object {
-      $_.RemoteAddress -and $_.RemotePort -and
-      $_.RemoteAddress -notin @('127.0.0.1','::1','0.0.0.0','::')
-    } |
-    ForEach-Object {
-      $remote = [string]$_.RemoteAddress
-      if (-not $routeCache.ContainsKey($remote)) {
-        $route = Find-NetRoute -RemoteIPAddress $remote -ErrorAction SilentlyContinue |
-          Select-Object -First 1
-        $routeCache[$remote] = if ($route) { [int]$route.InterfaceIndex } else { -1 }
-      }
-      if ($scaleTailInterfaces -contains [int]$routeCache[$remote]) {
-        [pscustomobject]@{
-          dst_ip = $remote
-          dst_port = [int]$_.RemotePort
-          protocol = 'tcp'
-          direction = 'outbound'
-          state = [string]$_.State
-          process_id = [int]$_.OwningProcess
-          process_name = [string]$proc[[int]$_.OwningProcess]
-        }
-      }
-    }
-)
-ConvertTo-Json -InputObject $items -Depth 3 -Compress
-`;
-  return parseJSONRecords(await runCommandCapture(
-    "powershell.exe",
-    windowsPowerShellArgs(script),
-    10_000,
-  ));
-}
-
-export function windowsPowerShellArgs(script: string): string[] {
-  return [
-    "-NoLogo",
-    "-NoProfile",
-    "-NonInteractive",
-    "-WindowStyle",
-    "Hidden",
-    "-ExecutionPolicy",
-    "Bypass",
-    "-Command",
-    script,
-  ];
 }
 
 function aggregateFlows(records: RawFlowRecord[], windowSeconds: number): FlowSummary[] {
@@ -459,42 +380,6 @@ function aggregateFlows(records: RawFlowRecord[], windowSeconds: number): FlowSu
     .slice(0, 500);
 }
 
-function runCommandCapture(command: string, args: string[], timeoutMS: number): Promise<string> {
-  return new Promise((resolve, reject) => {
-    const child = spawn(command, args, { windowsHide: true });
-    const stdout: Buffer[] = [];
-    const stderr: Buffer[] = [];
-    const timer = setTimeout(() => {
-      child.kill();
-      reject(new Error(`${command} 执行超时`));
-    }, timeoutMS);
-    child.stdout.on("data", (chunk) => stdout.push(Buffer.from(chunk)));
-    child.stderr.on("data", (chunk) => stderr.push(Buffer.from(chunk)));
-    child.on("error", (err) => {
-      clearTimeout(timer);
-      reject(err);
-    });
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      const out = Buffer.concat(stdout).toString("utf8").trim();
-      if (code === 0) {
-        resolve(out);
-        return;
-      }
-      const detail = Buffer.concat(stderr).toString("utf8").trim() || out || `退出码 ${code}`;
-      reject(new Error(detail));
-    });
-  });
-}
-
-function parseJSONRecords(raw: string): RawFlowRecord[] {
-  if (!raw) {
-    return [];
-  }
-  const parsed = JSON.parse(raw) as RawFlowRecord | RawFlowRecord[];
-  return Array.isArray(parsed) ? parsed : [parsed];
-}
-
 function trafficBytes(report: TrafficReportPayload): number {
   return Number(report.rx_bytes_total || 0) + Number(report.tx_bytes_total || 0);
 }
@@ -528,10 +413,6 @@ function isLocalAddress(value: string): boolean {
     || value === "::"
     || value.startsWith("127.")
     || value.startsWith("169.254.");
-}
-
-function powerShellQuote(value: string): string {
-  return `'${value.replace(/'/g, "''")}'`;
 }
 
 function mbpsToBitsPerSecond(value?: number): number {

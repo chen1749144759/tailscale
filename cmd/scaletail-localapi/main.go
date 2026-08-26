@@ -31,7 +31,7 @@ const (
 
 func main() {
 	if len(os.Args) < 2 {
-		fatalf("usage: scaletail-localapi request|watch [flags]")
+		fatalf("usage: scaletail-localapi request|watch|windows-flows [flags]")
 	}
 
 	switch os.Args[1] {
@@ -39,6 +39,8 @@ func main() {
 		runRequest(os.Args[2:])
 	case "watch":
 		runWatch(os.Args[2:])
+	case "windows-flows":
+		runWindowsFlows(os.Args[2:])
 	default:
 		fatalf("unknown command %q", os.Args[1])
 	}

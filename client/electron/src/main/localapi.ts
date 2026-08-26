@@ -47,6 +47,16 @@ export class LocalAPIError extends Error {
   }
 }
 
+export interface WindowsTCPFlowRecord {
+  dst_ip?: unknown;
+  dst_port?: unknown;
+  protocol?: unknown;
+  direction?: unknown;
+  state?: unknown;
+  process_id?: unknown;
+  process_name?: unknown;
+}
+
 export async function localRequest<T>(
   method: string,
   path: string,
@@ -107,6 +117,7 @@ export async function localRequest<T>(
       stdoutBytes += buffer.length;
       if (stdoutBytes > maxHelperStdoutBytes) {
         failed = true;
+        cleanup();
         child.kill();
         reject(new LocalAPIError("LocalAPI 响应体过大"));
         return;
@@ -118,6 +129,7 @@ export async function localRequest<T>(
       stderrBytes += buffer.length;
       if (stderrBytes > maxHelperStderrBytes) {
         failed = true;
+        cleanup();
         child.kill();
         reject(new LocalAPIError("LocalAPI 错误响应过大"));
         return;
@@ -154,6 +166,87 @@ export async function localRequest<T>(
     if (payload) {
       child.stdin.write(payload);
     }
+    child.stdin.end();
+  });
+}
+
+export function windowsFlowHelperArgs(scaleTailIPs: string[]): string[] {
+  const args = ["windows-flows"];
+  const uniqueIPs = new Set(scaleTailIPs.map((value) => value.trim()).filter(Boolean));
+  for (const ip of uniqueIPs) {
+    args.push("-ip", ip);
+  }
+  return args;
+}
+
+export function readWindowsTCPFlows(scaleTailIPs: string[]): Promise<WindowsTCPFlowRecord[]> {
+  const args = windowsFlowHelperArgs(scaleTailIPs);
+  if (process.platform !== "win32" || args.length === 1) {
+    return Promise.resolve([]);
+  }
+  return new Promise((resolve, reject) => {
+    const child = spawn(helperPath(), args, { windowsHide: true });
+    const stdout: Buffer[] = [];
+    const stderr: Buffer[] = [];
+    let stdoutBytes = 0;
+    let stderrBytes = 0;
+    let failed = false;
+    const timer = setTimeout(() => {
+      failed = true;
+      child.kill();
+      reject(new Error("Windows TCP 流采集超时"));
+    }, 10_000);
+    const cleanup = () => clearTimeout(timer);
+
+    child.stdout.on("data", (chunk) => {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stdoutBytes += buffer.length;
+      if (stdoutBytes > maxHelperStdoutBytes) {
+        failed = true;
+        cleanup();
+        child.kill();
+        reject(new Error("Windows TCP 流采集结果过大"));
+        return;
+      }
+      stdout.push(buffer);
+    });
+    child.stderr.on("data", (chunk) => {
+      const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      stderrBytes += buffer.length;
+      if (stderrBytes > maxHelperStderrBytes) {
+        failed = true;
+        cleanup();
+        child.kill();
+        reject(new Error("Windows TCP 流采集错误信息过大"));
+        return;
+      }
+      stderr.push(buffer);
+    });
+    child.on("error", (err) => {
+      cleanup();
+      failed = true;
+      reject(err);
+    });
+    child.on("close", (code) => {
+      cleanup();
+      if (failed) {
+        return;
+      }
+      if (code !== 0) {
+        reject(new Error(Buffer.concat(stderr).toString("utf8").trim() || `TCP 流采集助手退出码 ${code}`));
+        return;
+      }
+      try {
+        const parsed = JSON.parse(Buffer.concat(stdout).toString("utf8").trim() || "[]") as unknown;
+        if (!Array.isArray(parsed)) {
+          reject(new Error("Windows TCP 流采集返回格式错误"));
+          return;
+        }
+        resolve(parsed as WindowsTCPFlowRecord[]);
+      } catch (err) {
+        reject(err instanceof Error ? err : new Error(String(err)));
+      }
+    });
     child.stdin.end();
   });
 }
