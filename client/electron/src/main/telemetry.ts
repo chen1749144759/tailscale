@@ -400,13 +400,25 @@ $items = @(
 )
 ConvertTo-Json -InputObject $items -Depth 3 -Compress
 `;
-  return parseJSONRecords(await runCommandCapture("powershell.exe", [
+  return parseJSONRecords(await runCommandCapture(
+    "powershell.exe",
+    windowsPowerShellArgs(script),
+    10_000,
+  ));
+}
+
+export function windowsPowerShellArgs(script: string): string[] {
+  return [
+    "-NoLogo",
     "-NoProfile",
+    "-NonInteractive",
+    "-WindowStyle",
+    "Hidden",
     "-ExecutionPolicy",
     "Bypass",
     "-Command",
     script,
-  ], 10_000));
+  ];
 }
 
 function aggregateFlows(records: RawFlowRecord[], windowSeconds: number): FlowSummary[] {
